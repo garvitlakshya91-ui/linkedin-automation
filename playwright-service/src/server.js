@@ -21,7 +21,8 @@ app.post('/run/scrape', async (req, res) => {
   const { campaign_id } = req.body;
   if (!campaign_id) return res.status(400).json({ error: 'campaign_id required' });
   res.json({ started: true, campaign_id });
-  runScrapePipeline(campaign_id).catch(err => {
+  // skipJitter=true — manual API calls start immediately; cron calls go through jitter
+  runScrapePipeline(campaign_id, { skipJitter: true }).catch(err => {
     logger.error('Scrape pipeline error:', err);
     notifyPipelineError('scrape', campaign_id, err);
   });
@@ -31,7 +32,7 @@ app.post('/run/connect', async (req, res) => {
   const { campaign_id } = req.body;
   if (!campaign_id) return res.status(400).json({ error: 'campaign_id required' });
   res.json({ started: true, campaign_id });
-  runConnectionPipeline(campaign_id).catch(err => {
+  runConnectionPipeline(campaign_id, { skipJitter: true }).catch(err => {
     logger.error('Connect pipeline error:', err);
     notifyPipelineError('connect', campaign_id, err);
   });
@@ -41,7 +42,7 @@ app.post('/run/followup', async (req, res) => {
   const { campaign_id } = req.body;
   if (!campaign_id) return res.status(400).json({ error: 'campaign_id required' });
   res.json({ started: true, campaign_id });
-  runFollowUpPipeline(campaign_id).catch(err => {
+  runFollowUpPipeline(campaign_id, { skipJitter: true }).catch(err => {
     logger.error('Followup pipeline error:', err);
     notifyPipelineError('followup', campaign_id, err);
   });
@@ -51,7 +52,7 @@ app.post('/run/replies', async (req, res) => {
   const { campaign_id } = req.body;
   if (!campaign_id) return res.status(400).json({ error: 'campaign_id required' });
   res.json({ started: true, campaign_id });
-  runReplyPipeline(campaign_id).catch(err => {
+  runReplyPipeline(campaign_id, { skipJitter: true }).catch(err => {
     logger.error('Reply pipeline error:', err);
     notifyPipelineError('replies', campaign_id, err);
   });

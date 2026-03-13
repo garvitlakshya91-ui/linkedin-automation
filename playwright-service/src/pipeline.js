@@ -17,8 +17,8 @@ const SCHEDULE_JITTER_MINUTES = parseInt(process.env.SCHEDULE_JITTER_MINUTES || 
 // ─────────────────────────────────────────
 // PIPELINE 1: Scrape + Score + Store leads
 // ─────────────────────────────────────────
-async function runScrapePipeline(campaignId) {
-  await rateLimiter.scheduleJitter(SCHEDULE_JITTER_MINUTES);
+async function runScrapePipeline(campaignId, { skipJitter = false } = {}) {
+  if (!skipJitter) await rateLimiter.scheduleJitter(SCHEDULE_JITTER_MINUTES);
   logger.info(`[SCRAPE] Starting for campaign ${campaignId}`);
   const campaign = await db.getCampaign(campaignId);
   if (!campaign?.search_url) throw new Error('Campaign has no search_url');
@@ -57,10 +57,11 @@ async function runScrapePipeline(campaignId) {
         // Step 4: AI scoring (with enrichment + campaign ICP config)
         const scoring = await scoreLead(profile, enrichment, campaign.icp_definition);
 
-        // Step 5: Store in Supabase
+        // Step 5: Store in Supabase (strip internal scraper metadata fields)
+        const { _scraper_version, ...profileData } = profile;
         await db.upsertLead(
           {
-            ...profile,
+            ...profileData,
             score: scoring.score,
             score_reasons: { reasons: scoring.reasons, icp_fit: scoring.icp_fit },
             enrichment_data: enrichment,
@@ -100,8 +101,8 @@ async function runScrapePipeline(campaignId) {
 // ─────────────────────────────────────────
 // PIPELINE 2: Send Connection Requests
 // ─────────────────────────────────────────
-async function runConnectionPipeline(campaignId) {
-  await rateLimiter.scheduleJitter(SCHEDULE_JITTER_MINUTES);
+async function runConnectionPipeline(campaignId, { skipJitter = false } = {}) {
+  if (!skipJitter) await rateLimiter.scheduleJitter(SCHEDULE_JITTER_MINUTES);
   logger.info(`[CONNECT] Starting for campaign ${campaignId}`);
 
   if (!rateLimiter.canProceed()) {
@@ -208,8 +209,8 @@ function daysSince(dateStr) {
   return (Date.now() - new Date(dateStr).getTime()) / 86400000;
 }
 
-async function runFollowUpPipeline(campaignId) {
-  await rateLimiter.scheduleJitter(SCHEDULE_JITTER_MINUTES);
+async function runFollowUpPipeline(campaignId, { skipJitter = false } = {}) {
+  if (!skipJitter) await rateLimiter.scheduleJitter(SCHEDULE_JITTER_MINUTES);
   logger.info(`[FOLLOWUP] Starting for campaign ${campaignId}`);
 
   // Fetch all leads eligible for any follow-up stage
@@ -276,8 +277,8 @@ async function runFollowUpPipeline(campaignId) {
 // ─────────────────────────────────────────
 // PIPELINE 4: Check & Classify Replies
 // ─────────────────────────────────────────
-async function runReplyPipeline(campaignId) {
-  await rateLimiter.scheduleJitter(SCHEDULE_JITTER_MINUTES);
+async function runReplyPipeline(campaignId, { skipJitter = false } = {}) {
+  if (!skipJitter) await rateLimiter.scheduleJitter(SCHEDULE_JITTER_MINUTES);
   logger.info(`[REPLIES] Checking inbox...`);
 
   const session = new BrowserSession();
