@@ -104,8 +104,13 @@ class BrowserSession {
   }
 
   // Human-like typing with variable speed per character
-  async humanType(selector, text) {
-    await this.page.click(selector);
+  async humanType(selectorOrElement, text) {
+    // Support both string selectors and element handles
+    if (typeof selectorOrElement === 'string') {
+      await this.page.click(selectorOrElement);
+    } else {
+      await selectorOrElement.click();
+    }
     await this.humanDelay(200, 400);
     for (const char of text) {
       await this.page.keyboard.type(char);

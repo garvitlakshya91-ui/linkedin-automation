@@ -173,6 +173,38 @@ async function runConnectionPipeline(campaignId, { skipJitter = false } = {}) {
             await db.updateLeadStatus(lead.id, 'connected', {
               connected_at: new Date().toISOString(),
             });
+          } else if (result.reason === 'follow_only') {
+            // Follow-only profile — follow them and try to send a message
+            logger.info(`[CONNECT] Follow-only profile: ${lead.full_name} — following + messaging`);
+            try {
+              const followResult = await outreach.followAndMessage(lead.linkedin_url, note);
+              if (followResult.followed) {
+                await db.updateLeadStatus(lead.id, followResult.messaged ? 'messaged' : 'connection_sent', {
+                  connection_sent_at: new Date().toISOString(),
+                  ab_variant: variant,
+                });
+                await db.insertMessage({
+                  lead_id: lead.id,
+                  campaign_id: campaignId,
+                  direction: 'outbound',
+                  message_type: 'connection_note',
+                  content: note,
+                  ai_generated: true,
+                  ai_model: model,
+                  ai_prompt_tokens: tokens_in,
+                  ai_completion_tokens: tokens_out,
+                  sent_at: new Date().toISOString(),
+                });
+                await db.logAction(lead.id, 'follow_and_message', 'success', {
+                  note, variant, messaged: followResult.messaged,
+                });
+                await db.incrementMetric(campaignId, 'connections_sent');
+                rateLimiter.increment();
+              }
+            } catch (followErr) {
+              logger.error(`[CONNECT] Follow error for ${lead.full_name}: ${followErr.message}`);
+              await db.logPipelineError('connect', campaignId, lead.id, followErr, { action: 'follow_and_message' });
+            }
           }
           await db.logAction(lead.id, 'connection_sent', 'skipped', { reason: result.reason });
         } else {

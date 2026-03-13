@@ -28,7 +28,7 @@ async function generateConnectionNote(lead, variant = 'A') {
 ${baseContext}
 ${lead._tone ? `Tone: ${lead._tone}` : ''}
 
-Write a SHORT, personal, non-salesy LinkedIn connection note (max 280 chars).
+Write a SHORT, personal, non-salesy LinkedIn connection note (max 190 chars, strict limit).
 Rules:
 - Address them by first name
 - Reference something specific from their profile (title, company, or industry)
@@ -43,7 +43,7 @@ Rules:
 ${baseContext}
 ${lead._tone ? `Tone: ${lead._tone}` : ''}
 
-Write a SHORT, curiosity-driven LinkedIn connection note (max 280 chars).
+Write a SHORT, curiosity-driven LinkedIn connection note (max 190 chars, strict limit).
 Rules:
 - Address them by first name
 - Lead with an observation about their industry or company (something insightful, not generic)
@@ -62,7 +62,7 @@ Rules:
   const text = response.choices[0].message.content.trim();
 
   return {
-    text: text.substring(0, 300),
+    text: text.substring(0, 200),
     variant,
     tokens_in: response.usage.prompt_tokens,
     tokens_out: response.usage.completion_tokens,
