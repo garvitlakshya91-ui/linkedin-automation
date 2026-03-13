@@ -1,0 +1,263 @@
+{
+  "name": "Cursus AI — LinkedIn Automation",
+  "nodes": [
+    {
+      "id": "trigger-scrape",
+      "name": "Scrape trigger (Mon/Wed/Fri 8am)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 100],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 8 * * 1,3,5" }]
+        }
+      }
+    },
+    {
+      "id": "trigger-connect",
+      "name": "Connect trigger (Mon-Fri 10am)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 10 * * 1-5" }]
+        }
+      }
+    },
+    {
+      "id": "trigger-followup",
+      "name": "Follow-up trigger (Mon-Fri 2pm)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 500],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 14 * * 1-5" }]
+        }
+      }
+    },
+    {
+      "id": "trigger-replies",
+      "name": "Replies trigger (9am, 12pm, 4pm)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 700],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 9,12,16 * * 1-5" }]
+        }
+      }
+    },
+    {
+      "id": "get-campaigns-scrape",
+      "name": "Get campaigns (scrape)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 100],
+      "parameters": {
+        "method": "GET",
+        "url": "http://playwright-service:3001/api/campaigns",
+        "options": {}
+      }
+    },
+    {
+      "id": "get-campaigns-connect",
+      "name": "Get campaigns (connect)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 300],
+      "parameters": {
+        "method": "GET",
+        "url": "http://playwright-service:3001/api/campaigns",
+        "options": {}
+      }
+    },
+    {
+      "id": "get-campaigns-followup",
+      "name": "Get campaigns (followup)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 500],
+      "parameters": {
+        "method": "GET",
+        "url": "http://playwright-service:3001/api/campaigns",
+        "options": {}
+      }
+    },
+    {
+      "id": "get-campaigns-replies",
+      "name": "Get campaigns (replies)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 700],
+      "parameters": {
+        "method": "GET",
+        "url": "http://playwright-service:3001/api/campaigns",
+        "options": {}
+      }
+    },
+    {
+      "id": "split-scrape",
+      "name": "For each campaign (scrape)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [760, 100],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "split-connect",
+      "name": "For each campaign (connect)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [760, 300],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "split-followup",
+      "name": "For each campaign (followup)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [760, 500],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "split-replies",
+      "name": "For each campaign (replies)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [760, 700],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "run-scrape",
+      "name": "Trigger scrape pipeline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1020, 100],
+      "parameters": {
+        "method": "POST",
+        "url": "http://playwright-service:3001/run/scrape",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [{ "name": "campaign_id", "value": "={{ $json.id }}" }]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "run-connect",
+      "name": "Trigger connect pipeline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1020, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "http://playwright-service:3001/run/connect",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [{ "name": "campaign_id", "value": "={{ $json.id }}" }]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "run-followup",
+      "name": "Trigger follow-up pipeline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1020, 500],
+      "parameters": {
+        "method": "POST",
+        "url": "http://playwright-service:3001/run/followup",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [{ "name": "campaign_id", "value": "={{ $json.id }}" }]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "run-replies",
+      "name": "Trigger replies pipeline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1020, 700],
+      "parameters": {
+        "method": "POST",
+        "url": "http://playwright-service:3001/run/replies",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [{ "name": "campaign_id", "value": "={{ $json.id }}" }]
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Scrape trigger (Mon/Wed/Fri 8am)": {
+      "main": [[{ "node": "Get campaigns (scrape)", "type": "main", "index": 0 }]]
+    },
+    "Connect trigger (Mon-Fri 10am)": {
+      "main": [[{ "node": "Get campaigns (connect)", "type": "main", "index": 0 }]]
+    },
+    "Follow-up trigger (Mon-Fri 2pm)": {
+      "main": [[{ "node": "Get campaigns (followup)", "type": "main", "index": 0 }]]
+    },
+    "Replies trigger (9am, 12pm, 4pm)": {
+      "main": [[{ "node": "Get campaigns (replies)", "type": "main", "index": 0 }]]
+    },
+    "Get campaigns (scrape)": {
+      "main": [[{ "node": "For each campaign (scrape)", "type": "main", "index": 0 }]]
+    },
+    "Get campaigns (connect)": {
+      "main": [[{ "node": "For each campaign (connect)", "type": "main", "index": 0 }]]
+    },
+    "Get campaigns (followup)": {
+      "main": [[{ "node": "For each campaign (followup)", "type": "main", "index": 0 }]]
+    },
+    "Get campaigns (replies)": {
+      "main": [[{ "node": "For each campaign (replies)", "type": "main", "index": 0 }]]
+    },
+    "For each campaign (scrape)": {
+      "main": [[{ "node": "Trigger scrape pipeline", "type": "main", "index": 0 }], []]
+    },
+    "For each campaign (connect)": {
+      "main": [[{ "node": "Trigger connect pipeline", "type": "main", "index": 0 }], []]
+    },
+    "For each campaign (followup)": {
+      "main": [[{ "node": "Trigger follow-up pipeline", "type": "main", "index": 0 }], []]
+    },
+    "For each campaign (replies)": {
+      "main": [[{ "node": "Trigger replies pipeline", "type": "main", "index": 0 }], []]
+    },
+    "Trigger scrape pipeline": {
+      "main": [[{ "node": "For each campaign (scrape)", "type": "main", "index": 0 }]]
+    },
+    "Trigger connect pipeline": {
+      "main": [[{ "node": "For each campaign (connect)", "type": "main", "index": 0 }]]
+    },
+    "Trigger follow-up pipeline": {
+      "main": [[{ "node": "For each campaign (followup)", "type": "main", "index": 0 }]]
+    },
+    "Trigger replies pipeline": {
+      "main": [[{ "node": "For each campaign (replies)", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

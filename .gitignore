@@ -1,0 +1,24 @@
+# Environment variables — never commit real credentials
+.env
+
+# LinkedIn session cookies
+playwright-service/.sessions/
+
+# Logs
+playwright-service/logs/
+*.log
+
+# Node modules
+node_modules/
+playwright-service/node_modules/
+dashboard/node_modules/
+
+# Build output
+dashboard/dist/
+
+# n8n data
+n8n-data/
+
+# OS
+.DS_Store
+Thumbs.db
