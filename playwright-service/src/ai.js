@@ -13,16 +13,20 @@ const MODEL = 'gpt-4o-mini';
 // ─────────────────────────────────────────
 // PERSONALISED CONNECTION NOTE
 // ─────────────────────────────────────────
-async function generateConnectionNote(lead) {
-  const prompt = `You are writing a LinkedIn connection request note for Cursus AI, an AI automation agency for SMBs based in the UK.
-
-Lead profile:
+async function generateConnectionNote(lead, variant = 'A') {
+  const baseContext = `Lead profile:
 - Name: ${lead.first_name} ${lead.last_name}
 - Title: ${lead.current_title}
 - Company: ${lead.current_company}
 - Industry: ${lead.industry}
 - Headline: ${lead.headline}
-- Summary snippet: ${(lead.summary || '').substring(0, 300)}
+- Summary snippet: ${(lead.summary || '').substring(0, 300)}`;
+
+  const variants = {
+    A: `You are writing a LinkedIn connection request note for Cursus AI, an AI automation agency for SMBs based in the UK.
+
+${baseContext}
+${lead._tone ? `Tone: ${lead._tone}` : ''}
 
 Write a SHORT, personal, non-salesy LinkedIn connection note (max 280 chars).
 Rules:
@@ -32,18 +36,34 @@ Rules:
 - No pitch, no CTA, just a genuine reason to connect
 - Conversational and human, never corporate
 - End without a question
-- Output only the message text, nothing else`;
+- Output only the message text, nothing else`,
+
+    B: `You are writing a LinkedIn connection request note for Cursus AI, an AI automation agency for SMBs based in the UK.
+
+${baseContext}
+${lead._tone ? `Tone: ${lead._tone}` : ''}
+
+Write a SHORT, curiosity-driven LinkedIn connection note (max 280 chars).
+Rules:
+- Address them by first name
+- Lead with an observation about their industry or company (something insightful, not generic)
+- Do NOT mention Cursus AI or what you do — just express genuine interest in their work
+- End with a reason to connect that feels natural (shared interest, mutual relevance)
+- Conversational and human, never corporate
+- Output only the message text, nothing else`,
+  };
 
   const response = await client.chat.completions.create({
     model: MODEL,
     max_tokens: 200,
-    messages: [{ role: 'user', content: prompt }],
+    messages: [{ role: 'user', content: variants[variant] || variants.A }],
   });
 
   const text = response.choices[0].message.content.trim();
 
   return {
     text: text.substring(0, 300),
+    variant,
     tokens_in: response.usage.prompt_tokens,
     tokens_out: response.usage.completion_tokens,
     model: response.model,
@@ -106,24 +126,40 @@ Write a SHORT breakup message (max 300 chars) that:
 async function classifyReply(replyText, leadContext) {
   const prompt = `Classify this LinkedIn reply received by Cursus AI (AI automation agency).
 
-Lead: ${leadContext.first_name} ${leadContext.last_name}, ${leadContext.current_title}
+Lead: ${leadContext.first_name} ${leadContext.last_name}, ${leadContext.current_title} at ${leadContext.current_company}
 Reply: "${replyText}"
 
-Classify as ONE of:
-- interested: They want to know more, asked a question about services, or expressed positive intent
-- not_now: Not the right time, busy, but not hostile (e.g. "maybe next quarter")
-- not_interested: Clear no, unsubscribe, or hostile
-- question: Asking a specific question that needs an answer
+Classify the reply intent precisely. Pick ONE primary classification and ONE intent signal.
+
+Primary classification (pick one):
+- interested: Wants to know more, positive intent, open to a call
+- not_now: Not the right time but not hostile (e.g. "maybe next quarter", "busy this month")
+- not_interested: Clear no, unsubscribe, hostile, or explicitly not a fit
+- question: Asking a specific question that needs a direct answer
 - out_of_office: Auto-reply or OOO message
-- referral: Referring to another person or department
+- referral: Referred to another person or department (extract referral name if present)
+- competitor: Already using a competitor or has an in-house solution
+- wrong_person: Not the right contact but may be helpful
 - other: Doesn't fit above
+
+Intent signal (pick one):
+- book_meeting: Ready to schedule a call
+- wants_info: Wants more details before committing
+- price_check: Asking about pricing/costs
+- timing_later: Interested but not now
+- hard_no: Definitive rejection
+- passive: Non-committal acknowledgment
+- redirect: Pointing to someone else
 
 Respond with JSON only:
 {
-  "classification": "<one of the above>",
+  "classification": "<primary classification>",
+  "intent_signal": "<intent signal>",
   "confidence": <0.0 to 1.0>,
   "reasoning": "<one sentence>",
-  "suggested_action": "<what to do next, one sentence>"
+  "suggested_action": "<specific next step>",
+  "referral_name": "<name if referral, else null>",
+  "follow_up_priority": "<high|medium|low|none>"
 }`;
 
   const response = await client.chat.completions.create({
@@ -138,9 +174,12 @@ Respond with JSON only:
   } catch {
     return {
       classification: 'other',
+      intent_signal: 'passive',
       confidence: 0.5,
       reasoning: 'Could not parse classification',
       suggested_action: 'Review manually',
+      referral_name: null,
+      follow_up_priority: 'medium',
     };
   }
 }
@@ -148,10 +187,21 @@ Respond with JSON only:
 // ─────────────────────────────────────────
 // LEAD SCORING
 // ─────────────────────────────────────────
-async function scoreLead(lead) {
+async function scoreLead(lead, enrichment = {}, icpConfig = null) {
+  const defaultICP = 'Founders, CEOs, COOs, MDs, Operations Directors, Sales Directors at UK SMBs (5-200 employees) in professional services, construction, recruitment, property, or e-commerce.';
+
+  const enrichmentBlock = Object.keys(enrichment).length > 0 ? `
+Enrichment data:
+- Estimated company size: ${enrichment.estimated_company_size || 'unknown'}
+- Company type: ${enrichment.company_type || 'unknown'}
+- Industry: ${enrichment.estimated_industry || 'unknown'}
+- Funding: ${enrichment.funding_stage || 'unknown'}
+- Decision maker: ${enrichment.decision_maker ?? 'unknown'}
+- Tech stack: ${(enrichment.likely_tech_stack || []).join(', ') || 'unknown'}` : '';
+
   const prompt = `Score this LinkedIn lead for Cursus AI (UK AI automation agency targeting SMB decision-makers).
 
-ICP: Founders, CEOs, COOs, MDs, Operations Directors, Sales Directors at UK SMBs (5-200 employees) in professional services, construction, recruitment, property, or e-commerce.
+ICP: ${icpConfig || defaultICP}
 
 Lead:
 - Name: ${lead.first_name} ${lead.last_name}
@@ -160,8 +210,11 @@ Lead:
 - Industry: ${lead.industry}
 - Location: ${lead.location}
 - Headline: ${lead.headline}
+${enrichmentBlock}
 
-Score 0-100 and explain why. Respond with JSON only:
+Score 0-100 and explain why. Weight decision-maker title (30%), company size fit (25%), industry fit (20%), location (15%), enrichment signals (10%).
+
+Respond with JSON only:
 {
   "score": <0-100>,
   "reasons": ["reason 1", "reason 2", "reason 3"],
@@ -183,4 +236,72 @@ Score 0-100 and explain why. Respond with JSON only:
   }
 }
 
-module.exports = { generateConnectionNote, generateFollowUp, classifyReply, scoreLead };
+// ─────────────────────────────────────────
+// WARM RESPONSE (positive reply → Calendly handoff)
+// ─────────────────────────────────────────
+async function generateWarmResponse(lead, replyText, calendlyUrl) {
+  const prompt = `You are replying on behalf of Cursus AI to a POSITIVE LinkedIn response.
+
+Lead: ${lead.first_name} ${lead.last_name}, ${lead.current_title} at ${lead.current_company}
+Their reply: "${replyText}"
+${calendlyUrl ? `Calendly link: ${calendlyUrl}` : ''}
+
+Write a warm, brief reply (max 400 chars) that:
+- Acknowledges what they said specifically
+- Expresses genuine enthusiasm (not over-the-top)
+${calendlyUrl ? '- Naturally includes the Calendly link for booking a quick chat' : '- Suggests a quick call this week'}
+- Keeps it conversational and human
+- Output only the message text, nothing else`;
+
+  const response = await client.chat.completions.create({
+    model: MODEL,
+    max_tokens: 250,
+    messages: [{ role: 'user', content: prompt }],
+  });
+
+  return {
+    text: response.choices[0].message.content.trim(),
+    tokens_in: response.usage.prompt_tokens,
+    tokens_out: response.usage.completion_tokens,
+    model: response.model,
+  };
+}
+
+// ─────────────────────────────────────────
+// SOFT FOLLOW-UP (for neutral/not_now replies)
+// ─────────────────────────────────────────
+async function generateNeutralFollowUp(lead, replyText) {
+  const prompt = `You are replying on behalf of Cursus AI to a neutral/lukewarm LinkedIn response.
+
+Lead: ${lead.first_name} ${lead.last_name}, ${lead.current_title} at ${lead.current_company}
+Their reply: "${replyText}"
+
+Write a soft, low-pressure reply (max 350 chars) that:
+- Acknowledges their response respectfully
+- Doesn't push or pressure
+- Offers to share a useful resource or case study relevant to their role
+- Leaves the door open without being needy
+- Output only the message text, nothing else`;
+
+  const response = await client.chat.completions.create({
+    model: MODEL,
+    max_tokens: 200,
+    messages: [{ role: 'user', content: prompt }],
+  });
+
+  return {
+    text: response.choices[0].message.content.trim(),
+    tokens_in: response.usage.prompt_tokens,
+    tokens_out: response.usage.completion_tokens,
+    model: response.model,
+  };
+}
+
+module.exports = {
+  generateConnectionNote,
+  generateFollowUp,
+  classifyReply,
+  scoreLead,
+  generateWarmResponse,
+  generateNeutralFollowUp,
+};

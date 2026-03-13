@@ -1,7 +1,8 @@
 require('dotenv').config();
 const express = require('express');
 const cron = require('node-cron');
-const { runScrapePipeline, runConnectionPipeline, runFollowUpPipeline, runReplyPipeline } = require('./pipeline');
+const { runScrapePipeline, runConnectionPipeline, runFollowUpPipeline, runReplyPipeline, runRetryPipeline } = require('./pipeline');
+const { notifyPipelineError } = require('./notifications');
 const db = require('./db');
 const logger = require('./logger');
 
@@ -20,28 +21,57 @@ app.post('/run/scrape', async (req, res) => {
   const { campaign_id } = req.body;
   if (!campaign_id) return res.status(400).json({ error: 'campaign_id required' });
   res.json({ started: true, campaign_id });
-  runScrapePipeline(campaign_id).catch(err => logger.error('Scrape pipeline error:', err));
+  runScrapePipeline(campaign_id).catch(err => {
+    logger.error('Scrape pipeline error:', err);
+    notifyPipelineError('scrape', campaign_id, err);
+  });
 });
 
 app.post('/run/connect', async (req, res) => {
   const { campaign_id } = req.body;
   if (!campaign_id) return res.status(400).json({ error: 'campaign_id required' });
   res.json({ started: true, campaign_id });
-  runConnectionPipeline(campaign_id).catch(err => logger.error('Connect pipeline error:', err));
+  runConnectionPipeline(campaign_id).catch(err => {
+    logger.error('Connect pipeline error:', err);
+    notifyPipelineError('connect', campaign_id, err);
+  });
 });
 
 app.post('/run/followup', async (req, res) => {
   const { campaign_id } = req.body;
   if (!campaign_id) return res.status(400).json({ error: 'campaign_id required' });
   res.json({ started: true, campaign_id });
-  runFollowUpPipeline(campaign_id).catch(err => logger.error('Followup pipeline error:', err));
+  runFollowUpPipeline(campaign_id).catch(err => {
+    logger.error('Followup pipeline error:', err);
+    notifyPipelineError('followup', campaign_id, err);
+  });
 });
 
 app.post('/run/replies', async (req, res) => {
   const { campaign_id } = req.body;
   if (!campaign_id) return res.status(400).json({ error: 'campaign_id required' });
   res.json({ started: true, campaign_id });
-  runReplyPipeline(campaign_id).catch(err => logger.error('Reply pipeline error:', err));
+  runReplyPipeline(campaign_id).catch(err => {
+    logger.error('Reply pipeline error:', err);
+    notifyPipelineError('replies', campaign_id, err);
+  });
+});
+
+app.post('/run/retry', async (req, res) => {
+  res.json({ started: true });
+  runRetryPipeline().catch(err => {
+    logger.error('Retry pipeline error:', err);
+    notifyPipelineError('retry', null, err);
+  });
+});
+
+app.get('/api/errors', async (req, res) => {
+  try {
+    const data = await db.getPendingErrors(50);
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // ─────────────────────────────────────────
@@ -59,6 +89,15 @@ app.get('/api/funnel', async (req, res) => {
 app.get('/api/metrics/:campaignId', async (req, res) => {
   try {
     const data = await db.getDailyMetrics(req.params.campaignId, 30);
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/ab-stats', async (req, res) => {
+  try {
+    const data = await db.getABTestStats(req.query.campaign_id);
     res.json(data);
   } catch (err) {
     res.status(500).json({ error: err.message });

@@ -1,17 +1,24 @@
 const BrowserSession = require('./browser');
 const LinkedInScraper = require('./scraper');
 const LinkedInOutreach = require('./outreach');
-const { generateConnectionNote, generateFollowUp, classifyReply, scoreLead } = require('./ai');
+const {
+  generateConnectionNote, generateFollowUp, classifyReply, scoreLead,
+  generateWarmResponse, generateNeutralFollowUp,
+} = require('./ai');
+const { notifyPositiveReply, notifyPipelineError } = require('./notifications');
+const { enrichLead } = require('./enrichment');
 const db = require('./db');
 const RateLimiter = require('./rateLimiter');
 const logger = require('./logger');
 
 const rateLimiter = new RateLimiter(parseInt(process.env.DAILY_CONNECTION_LIMIT || '25'));
+const SCHEDULE_JITTER_MINUTES = parseInt(process.env.SCHEDULE_JITTER_MINUTES || '30');
 
 // ─────────────────────────────────────────
 // PIPELINE 1: Scrape + Score + Store leads
 // ─────────────────────────────────────────
 async function runScrapePipeline(campaignId) {
+  await rateLimiter.scheduleJitter(SCHEDULE_JITTER_MINUTES);
   logger.info(`[SCRAPE] Starting for campaign ${campaignId}`);
   const campaign = await db.getCampaign(campaignId);
   if (!campaign?.search_url) throw new Error('Campaign has no search_url');
@@ -33,34 +40,45 @@ async function runScrapePipeline(campaignId) {
 
     let added = 0;
     for (const url of profileUrls) {
-      // Skip already-known leads
-      const existing = await db.getLeadByLinkedInUrl(url);
-      if (existing) continue;
+      try {
+        // Skip already-known leads
+        const existing = await db.getLeadByLinkedInUrl(url);
+        if (existing) continue;
 
-      await rateLimiter.mediumWait();
+        await rateLimiter.mediumWait();
 
-      // Step 2: Scrape full profile
-      const profile = await scraper.scrapeProfile(url);
-      if (!profile?.full_name) continue;
+        // Step 2: Scrape full profile
+        const profile = await scraper.scrapeProfile(url);
+        if (!profile?.full_name) continue;
 
-      // Step 3: AI scoring
-      const scoring = await scoreLead(profile);
+        // Step 3: Enrich company data
+        const enrichment = await enrichLead(profile);
 
-      // Step 4: Store in Supabase
-      await db.upsertLead(
-        {
-          ...profile,
-          score: scoring.score,
-          score_reasons: { reasons: scoring.reasons, icp_fit: scoring.icp_fit },
-          raw_profile: profile,
-        },
-        campaignId
-      );
+        // Step 4: AI scoring (with enrichment + campaign ICP config)
+        const scoring = await scoreLead(profile, enrichment, campaign.icp_definition);
 
-      added++;
-      logger.info(`Added lead: ${profile.full_name} (score: ${scoring.score})`);
+        // Step 5: Store in Supabase
+        await db.upsertLead(
+          {
+            ...profile,
+            score: scoring.score,
+            score_reasons: { reasons: scoring.reasons, icp_fit: scoring.icp_fit },
+            enrichment_data: enrichment,
+            company_size: enrichment.estimated_company_size || null,
+            industry: enrichment.estimated_industry || profile.industry || null,
+            raw_profile: profile,
+          },
+          campaignId
+        );
 
-      if (added % 5 === 0) await rateLimiter.batchWait();
+        added++;
+        logger.info(`Added lead: ${profile.full_name} (score: ${scoring.score})`);
+
+        if (added % 5 === 0) await rateLimiter.batchWait();
+      } catch (err) {
+        logger.error(`[SCRAPE] Error processing ${url}: ${err.message}`);
+        await db.logPipelineError('scrape', campaignId, null, err, { url });
+      }
     }
 
     await db.updateScrapeJob(job.id, {
@@ -83,6 +101,7 @@ async function runScrapePipeline(campaignId) {
 // PIPELINE 2: Send Connection Requests
 // ─────────────────────────────────────────
 async function runConnectionPipeline(campaignId) {
+  await rateLimiter.scheduleJitter(SCHEDULE_JITTER_MINUTES);
   logger.info(`[CONNECT] Starting for campaign ${campaignId}`);
 
   if (!rateLimiter.canProceed()) {
@@ -90,7 +109,15 @@ async function runConnectionPipeline(campaignId) {
     return;
   }
 
-  const leads = await db.getLeadsForOutreach(campaignId, rateLimiter.remaining());
+  // Respect per-campaign daily limit (defaults to global remaining)
+  const campaign = await db.getCampaign(campaignId);
+  const campaignLimit = Math.min(
+    campaign?.daily_connection_limit || rateLimiter.remaining(),
+    rateLimiter.remaining()
+  );
+  const campaignTone = campaign?.message_tone || null;
+
+  const leads = await db.getLeadsForOutreach(campaignId, campaignLimit);
   if (!leads.length) {
     logger.info('[CONNECT] No leads ready for outreach');
     return;
@@ -102,45 +129,57 @@ async function runConnectionPipeline(campaignId) {
     await session.ensureLoggedIn();
     const outreach = new LinkedInOutreach(session);
 
+    let variantCounter = 0;
     for (const lead of leads) {
       if (!rateLimiter.canProceed()) break;
 
-      // Generate personalised connection note
-      const { text: note, tokens_in, tokens_out, model } = await generateConnectionNote(lead);
-      logger.info(`Generated note for ${lead.first_name}: "${note.substring(0, 60)}..."`);
+      try {
+        // A/B variant assignment — alternating
+        const variant = variantCounter % 2 === 0 ? 'A' : 'B';
+        variantCounter++;
 
-      await rateLimiter.wait(30000, 70000); // 30–70s between requests
+        // Generate personalised connection note (with variant + campaign tone)
+        const leadWithTone = { ...lead, _tone: campaignTone };
+        const { text: note, tokens_in, tokens_out, model } = await generateConnectionNote(leadWithTone, variant);
+        logger.info(`Generated note for ${lead.first_name}: "${note.substring(0, 60)}..."`);
 
-      const result = await outreach.sendConnectionRequest(lead.linkedin_url, note);
+        await rateLimiter.wait(30000, 70000); // 30–70s between requests
 
-      if (result.success) {
-        rateLimiter.increment();
-        await db.updateLeadStatus(lead.id, 'connection_sent', {
-          connection_sent_at: new Date().toISOString(),
-        });
-        await db.insertMessage({
-          lead_id: lead.id,
-          campaign_id: campaignId,
-          direction: 'outbound',
-          message_type: 'connection_note',
-          content: note,
-          ai_generated: true,
-          ai_model: model,
-          ai_prompt_tokens: tokens_in,
-          ai_completion_tokens: tokens_out,
-          sent_at: new Date().toISOString(),
-        });
-        await db.logAction(lead.id, 'connection_sent', 'success', { note });
-        await db.incrementMetric(campaignId, 'connections_sent');
-      } else if (result.skipped) {
-        if (result.reason === 'connected') {
-          await db.updateLeadStatus(lead.id, 'connected', {
-            connected_at: new Date().toISOString(),
+        const result = await outreach.sendConnectionRequest(lead.linkedin_url, note);
+
+        if (result.success) {
+          rateLimiter.increment();
+          await db.updateLeadStatus(lead.id, 'connection_sent', {
+            connection_sent_at: new Date().toISOString(),
+            ab_variant: variant,
           });
+          await db.insertMessage({
+            lead_id: lead.id,
+            campaign_id: campaignId,
+            direction: 'outbound',
+            message_type: 'connection_note',
+            content: note,
+            ai_generated: true,
+            ai_model: model,
+            ai_prompt_tokens: tokens_in,
+            ai_completion_tokens: tokens_out,
+            sent_at: new Date().toISOString(),
+          });
+          await db.logAction(lead.id, 'connection_sent', 'success', { note, variant });
+          await db.incrementMetric(campaignId, 'connections_sent');
+        } else if (result.skipped) {
+          if (result.reason === 'connected') {
+            await db.updateLeadStatus(lead.id, 'connected', {
+              connected_at: new Date().toISOString(),
+            });
+          }
+          await db.logAction(lead.id, 'connection_sent', 'skipped', { reason: result.reason });
+        } else {
+          await db.logAction(lead.id, 'connection_sent', 'failed', {}, result.reason);
         }
-        await db.logAction(lead.id, 'connection_sent', 'skipped', { reason: result.reason });
-      } else {
-        await db.logAction(lead.id, 'connection_sent', 'failed', {}, result.reason);
+      } catch (err) {
+        logger.error(`[CONNECT] Error with ${lead.full_name}: ${err.message}`);
+        await db.logPipelineError('connect', campaignId, lead.id, err);
       }
     }
   } finally {
@@ -150,12 +189,31 @@ async function runConnectionPipeline(campaignId) {
 }
 
 // ─────────────────────────────────────────
-// PIPELINE 3: Follow-up Messages
+// PIPELINE 3: Multi-touch Follow-up Sequences
+// State machine: connected → follow_up_1_sent → follow_up_2_sent → follow_up_3_sent → churned
 // ─────────────────────────────────────────
+
+// Cadence: how many days after connection before each follow-up
+const FOLLOW_UP_CADENCE = { 1: 1, 2: 4, 3: 10 };
+
+function getFollowUpStage(lead) {
+  if (lead.status === 'connected') return 1;
+  if (lead.status === 'follow_up_1_sent') return 2;
+  if (lead.status === 'follow_up_2_sent') return 3;
+  return null; // already churned or replied — skip
+}
+
+function daysSince(dateStr) {
+  if (!dateStr) return Infinity;
+  return (Date.now() - new Date(dateStr).getTime()) / 86400000;
+}
+
 async function runFollowUpPipeline(campaignId) {
+  await rateLimiter.scheduleJitter(SCHEDULE_JITTER_MINUTES);
   logger.info(`[FOLLOWUP] Starting for campaign ${campaignId}`);
 
-  const leads = await db.getConnectedLeadsForFollowUp(campaignId, 3);
+  // Fetch all leads eligible for any follow-up stage
+  const leads = await db.getLeadsForFollowUp(campaignId);
   if (!leads.length) {
     logger.info('[FOLLOWUP] No leads ready for follow-up');
     return;
@@ -168,23 +226,36 @@ async function runFollowUpPipeline(campaignId) {
     const outreach = new LinkedInOutreach(session);
 
     for (const lead of leads) {
-      // Get connection note that was sent originally
+      const stage = getFollowUpStage(lead);
+      if (!stage) continue;
+
+      // Check cadence — enough days elapsed since last action?
+      const ref = lead.last_messaged_at || lead.connected_at;
+      if (daysSince(ref) < FOLLOW_UP_CADENCE[stage]) continue;
+
       const connectionNote = await db.getConnectionNoteForLead(lead.id);
-      const { text: followUpText, tokens_in, tokens_out, model } = await generateFollowUp(lead, 1, connectionNote);
+      const { text: followUpText, tokens_in, tokens_out, model } =
+        await generateFollowUp(lead, stage, connectionNote);
 
       await rateLimiter.wait(45000, 90000);
 
       const result = await outreach.sendMessage(lead.linkedin_url, followUpText);
 
       if (result.success) {
-        await db.updateLeadStatus(lead.id, 'messaged', {
+        const nextStatus =
+          stage === 1 ? 'follow_up_1_sent' :
+          stage === 2 ? 'follow_up_2_sent' :
+          'churned'; // after 3rd follow-up with no reply → churned
+
+        await db.updateLeadStatus(lead.id, nextStatus, {
           last_messaged_at: new Date().toISOString(),
+          follow_up_stage: stage,
         });
         await db.insertMessage({
           lead_id: lead.id,
           campaign_id: campaignId,
           direction: 'outbound',
-          message_type: 'follow_up_1',
+          message_type: `follow_up_${stage}`,
           content: followUpText,
           ai_generated: true,
           ai_model: model,
@@ -193,6 +264,7 @@ async function runFollowUpPipeline(campaignId) {
           sent_at: new Date().toISOString(),
         });
         await db.incrementMetric(campaignId, 'messages_sent');
+        logger.info(`Follow-up #${stage} sent to ${lead.full_name}`);
       }
     }
   } finally {
@@ -205,6 +277,7 @@ async function runFollowUpPipeline(campaignId) {
 // PIPELINE 4: Check & Classify Replies
 // ─────────────────────────────────────────
 async function runReplyPipeline(campaignId) {
+  await rateLimiter.scheduleJitter(SCHEDULE_JITTER_MINUTES);
   logger.info(`[REPLIES] Checking inbox...`);
 
   const session = new BrowserSession();
@@ -246,8 +319,9 @@ async function runReplyPipeline(campaignId) {
         interested: 'interested',
         not_interested: 'not_interested',
         question: 'replied',
-        not_now: 'replied',
+        not_now: 'not_now',
         referral: 'replied',
+        out_of_office: 'replied',
         other: 'replied',
       };
       await db.updateLeadStatus(lead.id, statusMap[classification.classification] || 'replied', {
@@ -260,8 +334,63 @@ async function runReplyPipeline(campaignId) {
       });
 
       await db.incrementMetric(campaignId, 'replies_received');
+
+      // ── Auto-respond based on classification ──────────
+      const calendlyUrl = process.env.CALENDLY_URL || '';
+
       if (classification.classification === 'interested') {
         await db.incrementMetric(campaignId, 'interested_count');
+
+        // Slack alert
+        await notifyPositiveReply(lead, lastInbound.text, classification);
+
+        // Auto-send warm response with Calendly link
+        try {
+          const warm = await generateWarmResponse(lead, lastInbound.text, calendlyUrl);
+          await rateLimiter.wait(10000, 25000);
+          const sendResult = await outreach.sendMessage(lead.linkedin_url, warm.text);
+          if (sendResult.success) {
+            await db.insertMessage({
+              lead_id: lead.id,
+              campaign_id: campaignId,
+              direction: 'outbound',
+              message_type: 'follow_up_1',
+              content: warm.text,
+              ai_generated: true,
+              ai_model: warm.model,
+              ai_prompt_tokens: warm.tokens_in,
+              ai_completion_tokens: warm.tokens_out,
+              sent_at: new Date().toISOString(),
+            });
+            logger.info(`Warm response sent to ${lead.full_name}`);
+          }
+        } catch (err) {
+          logger.error(`Failed to send warm response to ${lead.full_name}: ${err.message}`);
+        }
+      } else if (classification.classification === 'not_now' || classification.classification === 'question') {
+        // Auto-send soft follow-up for neutral/question replies
+        try {
+          const soft = await generateNeutralFollowUp(lead, lastInbound.text);
+          await rateLimiter.wait(10000, 25000);
+          const sendResult = await outreach.sendMessage(lead.linkedin_url, soft.text);
+          if (sendResult.success) {
+            await db.insertMessage({
+              lead_id: lead.id,
+              campaign_id: campaignId,
+              direction: 'outbound',
+              message_type: 'follow_up_1',
+              content: soft.text,
+              ai_generated: true,
+              ai_model: soft.model,
+              ai_prompt_tokens: soft.tokens_in,
+              ai_completion_tokens: soft.tokens_out,
+              sent_at: new Date().toISOString(),
+            });
+            logger.info(`Soft follow-up sent to ${lead.full_name}`);
+          }
+        } catch (err) {
+          logger.error(`Failed to send soft follow-up to ${lead.full_name}: ${err.message}`);
+        }
       }
 
       await rateLimiter.shortWait();
@@ -272,9 +401,44 @@ async function runReplyPipeline(campaignId) {
   logger.info('[REPLIES] Done');
 }
 
+// ─────────────────────────────────────────
+// PIPELINE 5: Retry failed items from dead-letter queue
+// ─────────────────────────────────────────
+async function runRetryPipeline() {
+  logger.info('[RETRY] Processing pending errors...');
+  const errors = await db.getPendingErrors(10);
+  if (!errors.length) {
+    logger.info('[RETRY] No pending errors');
+    return { processed: 0 };
+  }
+
+  let resolved = 0;
+  for (const err of errors) {
+    try {
+      // Re-run the specific pipeline for the specific lead
+      if (err.pipeline === 'scrape' && err.context?.url) {
+        // For scrape errors, just mark as resolved — they'll be retried on next scrape run
+        await db.markErrorResolved(err.id, 'skipped');
+      } else if (err.pipeline === 'connect' && err.lead_id) {
+        // Reset lead back to 'new' so it gets picked up in next connect run
+        await db.updateLeadStatus(err.lead_id, 'new', {});
+        await db.markErrorResolved(err.id, 'retried');
+      } else {
+        await db.markErrorResolved(err.id, 'skipped');
+      }
+      resolved++;
+    } catch (retryErr) {
+      logger.error(`[RETRY] Could not process error ${err.id}: ${retryErr.message}`);
+    }
+  }
+  logger.info(`[RETRY] Resolved ${resolved}/${errors.length} errors`);
+  return { processed: errors.length, resolved };
+}
+
 module.exports = {
   runScrapePipeline,
   runConnectionPipeline,
   runFollowUpPipeline,
   runReplyPipeline,
+  runRetryPipeline,
 };

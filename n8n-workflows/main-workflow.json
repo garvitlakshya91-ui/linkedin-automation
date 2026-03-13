@@ -1,5 +1,5 @@
 {
-  "name": "Cursus AI — LinkedIn Automation",
+  "name": "Cursus AI — LinkedIn Automation v2",
   "nodes": [
     {
       "id": "trigger-scrape",
@@ -46,6 +46,18 @@
       "parameters": {
         "rule": {
           "interval": [{ "field": "cronExpression", "expression": "0 9,12,16 * * 1-5" }]
+        }
+      }
+    },
+    {
+      "id": "trigger-retry",
+      "name": "Retry trigger (daily 7am)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 900],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 7 * * 1-5" }]
         }
       }
     },
@@ -204,6 +216,18 @@
         },
         "options": {}
       }
+    },
+    {
+      "id": "run-retry",
+      "name": "Trigger retry pipeline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 900],
+      "parameters": {
+        "method": "POST",
+        "url": "http://playwright-service:3001/run/retry",
+        "options": {}
+      }
     }
   ],
   "connections": {
@@ -218,6 +242,9 @@
     },
     "Replies trigger (9am, 12pm, 4pm)": {
       "main": [[{ "node": "Get campaigns (replies)", "type": "main", "index": 0 }]]
+    },
+    "Retry trigger (daily 7am)": {
+      "main": [[{ "node": "Trigger retry pipeline", "type": "main", "index": 0 }]]
     },
     "Get campaigns (scrape)": {
       "main": [[{ "node": "For each campaign (scrape)", "type": "main", "index": 0 }]]

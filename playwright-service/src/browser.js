@@ -89,19 +89,29 @@ class BrowserSession {
     }
   }
 
-  // Human-like random delay
+  // Human-like random delay with ±25 % jitter so patterns never repeat
   async humanDelay(min = 500, max = 2000) {
-    const ms = Math.floor(Math.random() * (max - min) + min);
+    const jitter = 0.75 + Math.random() * 0.5; // 0.75 – 1.25
+    const ms = Math.floor((Math.random() * (max - min) + min) * jitter);
     await new Promise(r => setTimeout(r, ms));
   }
 
-  // Human-like typing
+  // Random scroll before interacting — makes browser look human
+  async randomScroll() {
+    const scrollY = Math.floor(Math.random() * 400 + 100);
+    await this.page.evaluate(y => window.scrollBy(0, y), scrollY);
+    await this.humanDelay(300, 800);
+  }
+
+  // Human-like typing with variable speed per character
   async humanType(selector, text) {
     await this.page.click(selector);
     await this.humanDelay(200, 400);
     for (const char of text) {
       await this.page.keyboard.type(char);
-      await new Promise(r => setTimeout(r, Math.random() * 120 + 40));
+      // Variable speed: fast for common letters, slower for special chars
+      const base = /[a-zA-Z ]/.test(char) ? 40 : 80;
+      await new Promise(r => setTimeout(r, Math.random() * 120 + base));
     }
   }
 

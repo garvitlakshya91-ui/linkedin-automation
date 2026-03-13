@@ -59,6 +59,18 @@ async function getConnectedLeadsForFollowUp(campaignId, daysAgo = 3) {
   return data;
 }
 
+// Multi-touch: fetch leads in any follow-up-eligible state
+async function getLeadsForFollowUp(campaignId) {
+  const { data, error } = await supabase
+    .from('leads')
+    .select('*')
+    .eq('campaign_id', campaignId)
+    .in('status', ['connected', 'follow_up_1_sent', 'follow_up_2_sent'])
+    .order('connected_at', { ascending: true });
+  if (error) throw error;
+  return data;
+}
+
 async function getLeadByLinkedInUrl(url) {
   const { data, error } = await supabase
     .from('leads')
@@ -141,6 +153,39 @@ async function incrementMetric(campaignId, field) {
   if (error) logger.error('Failed to increment metric:', error);
 }
 
+// ── PIPELINE ERRORS (dead-letter queue) ──────────────────────────
+async function logPipelineError(pipelineName, campaignId, leadId, error, context = {}) {
+  const { error: dbErr } = await supabase.from('pipeline_errors').insert({
+    pipeline: pipelineName,
+    campaign_id: campaignId,
+    lead_id: leadId,
+    error_message: error.message || String(error),
+    error_stack: error.stack || null,
+    context,
+    status: 'pending',
+  });
+  if (dbErr) logger.error('Failed to log pipeline error:', dbErr);
+}
+
+async function getPendingErrors(limit = 20) {
+  const { data, error } = await supabase
+    .from('pipeline_errors')
+    .select('*')
+    .eq('status', 'pending')
+    .order('created_at', { ascending: true })
+    .limit(limit);
+  if (error) throw error;
+  return data;
+}
+
+async function markErrorResolved(errorId, resolution = 'retried') {
+  const { error } = await supabase
+    .from('pipeline_errors')
+    .update({ status: resolution, resolved_at: new Date().toISOString() })
+    .eq('id', errorId);
+  if (error) throw error;
+}
+
 // ── CAMPAIGNS ──────────────────────────────────────────
 async function getCampaign(campaignId) {
   const { data, error } = await supabase
@@ -168,6 +213,12 @@ async function getFunnelStats() {
   return data;
 }
 
+async function getABTestStats(campaignId) {
+  const { data, error } = await supabase.from('ab_test_stats').select('*');
+  if (error) throw error;
+  return campaignId ? data.filter(d => d.campaign_id === campaignId) : data;
+}
+
 async function getDailyMetrics(campaignId, days = 30) {
   const from = new Date(Date.now() - days * 86400000).toISOString().split('T')[0];
   const { data, error } = await supabase
@@ -192,11 +243,12 @@ async function getLeads(campaignId, filters = {}) {
 
 module.exports = {
   upsertLead, updateLeadStatus, updateLeadScore,
-  getLeadsForOutreach, getConnectedLeadsForFollowUp, getLeadByLinkedInUrl,
+  getLeadsForOutreach, getConnectedLeadsForFollowUp, getLeadsForFollowUp, getLeadByLinkedInUrl,
   getConnectionNoteForLead, getLeadByName,
   insertMessage, logAction,
   createScrapeJob, updateScrapeJob,
   incrementMetric,
   getCampaign, getActiveCampaigns,
-  getFunnelStats, getDailyMetrics, getLeads,
+  getFunnelStats, getABTestStats, getDailyMetrics, getLeads,
+  logPipelineError, getPendingErrors, markErrorResolved,
 };
